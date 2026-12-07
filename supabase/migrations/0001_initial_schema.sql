@@ -1,4 +1,4 @@
--- FarmWise MVP Initial Schema for Supabase (PostgreSQL + RLS)
+-- Agrohub MVP Initial Schema for Supabase (PostgreSQL + RLS)
 -- Every table has UUID id, created_at, and updated_at (UTC).
 
 create extension if not exists pgcrypto;

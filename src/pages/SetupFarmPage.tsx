@@ -3,12 +3,18 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 
+/**
+ * First-time setup (create the farm profile) and, once a farm exists, editing it.
+ */
 export function SetupFarmPage() {
-  const { profile, refreshProfile, isOnline } = useAuth();
+  const { profile, farm, refreshProfile, isOnline } = useAuth();
   const navigate = useNavigate();
+  const editing = Boolean(profile?.farm_id && farm);
 
-  const [name, setName] = useState('');
-  const [location, setLocation] = useState('');
+  const [name, setName] = useState(farm?.name ?? '');
+  const [location, setLocation] = useState(farm?.location ?? '');
+  const [mainCrops, setMainCrops] = useState(farm?.main_crops ?? '');
+  const [mainAnimals, setMainAnimals] = useState(farm?.main_animals ?? '');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -17,7 +23,7 @@ export function SetupFarmPage() {
     setError(null);
 
     if (!isOnline) {
-      setError('Connect to the internet to set up your farm.');
+      setError('Connect to the internet to save your farm profile.');
       return;
     }
     if (!name.trim() || !location.trim()) {
@@ -26,36 +32,50 @@ export function SetupFarmPage() {
     }
 
     setSubmitting(true);
-    const { error: rpcErr } = await supabase.rpc('create_farm_for_owner', {
-      p_name: name.trim(),
-      p_location: location.trim(),
-    });
-    if (rpcErr) {
-      setSubmitting(false);
-      setError(rpcErr.message);
-      return;
+    let farmId = farm?.id;
+    if (!editing) {
+      const { data, error: rpcErr } = await supabase.rpc('create_farm_for_owner', {
+        p_name: name.trim(),
+        p_location: location.trim(),
+      });
+      if (rpcErr) {
+        setSubmitting(false);
+        setError(rpcErr.message);
+        return;
+      }
+      farmId = (data as { id: string } | null)?.id;
+    }
+
+    if (farmId) {
+      const { error: updErr } = await supabase
+        .from('farms')
+        .update({
+          name: name.trim(),
+          location: location.trim(),
+          main_crops: mainCrops.trim(),
+          main_animals: mainAnimals.trim(),
+        })
+        .eq('id', farmId);
+      if (updErr) {
+        setSubmitting(false);
+        setError(updErr.message);
+        return;
+      }
     }
 
     await refreshProfile();
     setSubmitting(false);
-    navigate('/', { replace: true });
+    navigate(editing ? '/' : '/workers', { replace: true });
   };
 
-  if (profile?.role === 'worker') {
-    return (
-      <div className="card stack">
-        <h1>Waiting for farm setup</h1>
-        <p className="text-muted">Your account is not linked to a farm yet. Ask your farm owner for help.</p>
-      </div>
-    );
-  }
-
   return (
-    <div className="stack" style={{ maxWidth: '480px', marginInline: 'auto' }}>
+    <div className="stack" style={{ maxWidth: '520px', marginInline: 'auto' }}>
       <div className="card stack">
-        <h1>Set up your farm</h1>
+        <h1>{editing ? 'Farm profile' : 'Set up your farm'}</h1>
         <p className="text-muted" style={{ margin: 0 }}>
-          Tell us your farm name and town or state. You can add fields next.
+          {editing
+            ? 'Update your farm details.'
+            : 'Tell us about your farm. Next you can add your workers by name.'}
         </p>
 
         {error && (
@@ -89,8 +109,31 @@ export function SetupFarmPage() {
             />
           </div>
 
+          <div className="form-group">
+            <label htmlFor="farm-crops">Main crops</label>
+            <input
+              id="farm-crops"
+              type="text"
+              placeholder="Maize, tomatoes"
+              value={mainCrops}
+              onChange={(e) => setMainCrops(e.target.value)}
+            />
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="farm-animals">Main animals</label>
+            <input
+              id="farm-animals"
+              type="text"
+              placeholder="Goats, layers"
+              value={mainAnimals}
+              onChange={(e) => setMainAnimals(e.target.value)}
+            />
+            <span className="form-hint">Leave empty if you only grow crops.</span>
+          </div>
+
           <button type="submit" className="btn btn-primary btn-block" disabled={submitting}>
-            {submitting ? 'Creating farm...' : 'Create farm'}
+            {submitting ? 'Saving...' : editing ? 'Save farm profile' : 'Create farm'}
           </button>
         </form>
       </div>

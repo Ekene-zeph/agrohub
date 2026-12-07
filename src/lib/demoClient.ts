@@ -1,8 +1,13 @@
-import { isDateOnOrAfter, normalizePhone, phoneToSyntheticEmail, todayLagosDate } from './format';
+import { addDaysToDate, isDateOnOrAfter, normalizePhone, phoneToSyntheticEmail, todayLagosDate } from './format';
 import type {
   ActivityLog,
+  Animal,
+  AnimalLog,
   CropCycle,
   Farm,
+  FarmInput,
+  FarmWorker,
+  InputMovement,
   Field,
   FieldReportRow,
   Profile,
@@ -23,10 +28,22 @@ interface DemoDbState {
   tasks: Task[];
   activity_logs: ActivityLog[];
   transactions: Transaction[];
+  farm_workers: FarmWorker[];
+  animals: Animal[];
+  animal_logs: AnimalLog[];
+  inputs: FarmInput[];
+  input_movements: InputMovement[];
   currentUserId: string | null;
 }
 
-const STORAGE_KEY = 'farmwise_demo_db_v1';
+/** Simple farm-scoped tables: the manager of the farm can read and write every row. */
+const FARM_TABLES = ['farm_workers', 'animals', 'animal_logs', 'inputs', 'input_movements'] as const;
+type FarmTable = (typeof FARM_TABLES)[number];
+function isFarmTable(table: string): table is FarmTable {
+  return (FARM_TABLES as readonly string[]).includes(table);
+}
+
+const STORAGE_KEY = 'agrohub_demo_db_v1';
 
 function createSeedState(): DemoDbState {
   const now = new Date().toISOString();
@@ -34,6 +51,12 @@ function createSeedState(): DemoDbState {
   const ownerId = '11111111-1111-4111-8111-111111111111';
   const workerId = '22222222-2222-4222-8222-222222222222';
   const worker2Id = '33333333-3333-4333-8333-333333333333';
+  const goatId = '44444444-4444-4444-8444-444444444441';
+  const cowId = '44444444-4444-4444-8444-444444444442';
+  const npkId = '55555555-5555-4555-8555-555555555551';
+  const feedId = '55555555-5555-4555-8555-555555555552';
+  const dieselId = '55555555-5555-4555-8555-555555555553';
+  const day = (n: number) => addDaysToDate(today, n);
   const adminId = '99999999-9999-4999-8999-999999999999';
   const farmId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   const field1Id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
@@ -45,13 +68,15 @@ function createSeedState(): DemoDbState {
   const task3Id = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd3';
 
   return {
-    currentUserId: ownerId,
+    currentUserId: null,
     farms: [
       {
         id: farmId,
         owner_id: ownerId,
         name: 'Green Valley Farm',
         location: 'Zaria, Kaduna',
+        main_crops: 'Maize, tomatoes',
+        main_animals: 'Goats, cattle, layers',
         created_at: now,
         updated_at: now,
       },
@@ -65,34 +90,6 @@ function createSeedState(): DemoDbState {
           name: 'Amina Bello',
           phone: '+2348012345678',
           role: 'owner',
-          active: true,
-          must_change_password: false,
-          created_at: now,
-          updated_at: now,
-        },
-      },
-      {
-        password: 'password123',
-        profile: {
-          id: workerId,
-          farm_id: farmId,
-          name: 'Musa Ibrahim',
-          phone: '+2348098765432',
-          role: 'worker',
-          active: true,
-          must_change_password: false,
-          created_at: now,
-          updated_at: now,
-        },
-      },
-      {
-        password: 'password123',
-        profile: {
-          id: worker2Id,
-          farm_id: farmId,
-          name: 'Grace Okafor',
-          phone: '+2348055512345',
-          role: 'worker',
           active: true,
           must_change_password: false,
           created_at: now,
@@ -149,8 +146,8 @@ function createSeedState(): DemoDbState {
         id: cycle2Id,
         field_id: field2Id,
         crop_name: 'Tomatoes (Roma VF)',
-        planted_on: '2026-10-15',
-        expected_harvest_on: '2027-01-10',
+        planted_on: day(-78),
+        expected_harvest_on: day(12),
         harvested_on: null,
         yield_kg: null,
         status: 'growing',
@@ -164,7 +161,8 @@ function createSeedState(): DemoDbState {
         farm_id: farmId,
         field_id: field2Id,
         crop_cycle_id: cycle2Id,
-        assigned_to: workerId,
+        assigned_to: null,
+        worker_id: workerId,
         title: 'Irrigate tomato beds',
         description: 'Run drip lines for 45 minutes in the morning.',
         due_on: today,
@@ -178,7 +176,8 @@ function createSeedState(): DemoDbState {
         farm_id: farmId,
         field_id: field2Id,
         crop_cycle_id: cycle2Id,
-        assigned_to: workerId,
+        assigned_to: null,
+        worker_id: workerId,
         title: 'Inspect leaves for blight',
         description: 'Check lower leaves on rows 1 to 8 and report any spots.',
         due_on: today,
@@ -192,7 +191,8 @@ function createSeedState(): DemoDbState {
         farm_id: farmId,
         field_id: field1Id,
         crop_cycle_id: cycle1Id,
-        assigned_to: worker2Id,
+        assigned_to: null,
+        worker_id: worker2Id,
         title: 'Clear maize stalks',
         description: 'Stack dry stalks along the fence line.',
         due_on: today,
@@ -208,7 +208,7 @@ function createSeedState(): DemoDbState {
         field_id: field2Id,
         crop_cycle_id: cycle2Id,
         task_id: task2Id,
-        user_id: workerId,
+        user_id: ownerId,
         type: 'problem',
         note: 'Spotted early leaf curl on 4 plants near the east fence.',
         happened_at: now,
@@ -235,7 +235,7 @@ function createSeedState(): DemoDbState {
         field_id: field1Id,
         crop_cycle_id: cycle1Id,
         type: 'income',
-        category: 'Harvest Sale',
+        category: 'Crop sale',
         amount_kobo: 95000000, // ₦950,000
         happened_on: '2026-09-12',
         note: 'Sold 42 bags of maize at Zaria market',
@@ -248,7 +248,7 @@ function createSeedState(): DemoDbState {
         field_id: field1Id,
         crop_cycle_id: cycle1Id,
         type: 'expense',
-        category: 'Fertilizer',
+        category: 'Fertiliser',
         amount_kobo: 18500000, // ₦185,000
         happened_on: '2026-06-03',
         note: '5 bags NPK 15-15-15',
@@ -263,7 +263,7 @@ function createSeedState(): DemoDbState {
         type: 'expense',
         category: 'Seeds',
         amount_kobo: 4800000, // ₦48,000
-        happened_on: '2026-10-10',
+        happened_on: day(-80),
         note: 'Roma VF tomato seedlings',
         created_at: now,
         updated_at: now,
@@ -274,13 +274,100 @@ function createSeedState(): DemoDbState {
         field_id: null,
         crop_cycle_id: null,
         type: 'expense',
-        category: 'Transport',
+        category: 'Fuel',
         amount_kobo: 3200000, // ₦32,000
         happened_on: '2026-10-20',
         note: 'Fuel for farm generator & pickup',
         created_at: now,
         updated_at: now,
       },
+      {
+        id: 'ffffffff-ffff-4fff-8fff-fffffffffff5',
+        farm_id: farmId,
+        field_id: null,
+        crop_cycle_id: null,
+        type: 'income',
+        category: 'Egg sale',
+        amount_kobo: 2880000,
+        happened_on: today,
+        note: '8 crates of eggs',
+        created_at: now,
+        updated_at: now,
+      },
+      {
+        id: 'ffffffff-ffff-4fff-8fff-fffffffffff6',
+        farm_id: farmId,
+        field_id: null,
+        crop_cycle_id: null,
+        type: 'income',
+        category: 'Milk sale',
+        amount_kobo: 1350000,
+        happened_on: today,
+        note: '27 litres',
+        created_at: now,
+        updated_at: now,
+      },
+      {
+        id: 'ffffffff-ffff-4fff-8fff-fffffffffff7',
+        farm_id: farmId,
+        field_id: null,
+        crop_cycle_id: null,
+        type: 'expense',
+        category: 'Salaries',
+        amount_kobo: 6000000,
+        happened_on: today,
+        note: 'Musa and Grace',
+        created_at: now,
+        updated_at: now,
+      },
+      {
+        id: 'ffffffff-ffff-4fff-8fff-fffffffffff8',
+        farm_id: farmId,
+        field_id: null,
+        crop_cycle_id: null,
+        type: 'expense',
+        category: 'Loan payment',
+        amount_kobo: 2500000,
+        happened_on: today,
+        note: 'Cooperative loan',
+        created_at: now,
+        updated_at: now,
+      },
+    ],
+    farm_workers: [
+      { id: workerId, farm_id: farmId, name: 'Musa Ibrahim', phone: '+2348098765432', active: true, created_at: now, updated_at: now },
+      { id: worker2Id, farm_id: farmId, name: 'Grace Okafor', phone: '', active: true, created_at: now, updated_at: now },
+    ],
+    animals: [
+      {
+        id: goatId, farm_id: farmId, tag: 'G-014', kind: 'goat', name: 'Red Sokoto doe',
+        vaccine_name: 'PPR', next_vaccination_on: day(3), notes: '', active: true, created_at: now, updated_at: now,
+      },
+      {
+        id: cowId, farm_id: farmId, tag: 'C-002', kind: 'cattle', name: 'White Fulani cow',
+        vaccine_name: 'CBPP', next_vaccination_on: day(40), notes: '', active: true, created_at: now, updated_at: now,
+      },
+      {
+        id: '44444444-4444-4444-8444-444444444443', farm_id: farmId, tag: 'Layers pen A', kind: 'poultry', name: '120 layers',
+        vaccine_name: 'Newcastle (Lasota)', next_vaccination_on: day(-1), notes: '', active: true, created_at: now, updated_at: now,
+      },
+    ],
+    animal_logs: [
+      { id: '66666666-6666-4666-8666-666666666661', farm_id: farmId, animal_id: cowId, product: 'milk', quantity: 4.5, logged_on: day(-1), note: '', created_at: now, updated_at: now },
+      { id: '66666666-6666-4666-8666-666666666662', farm_id: farmId, animal_id: '44444444-4444-4444-8444-444444444443', product: 'eggs', quantity: 96, logged_on: day(-1), note: '', created_at: now, updated_at: now },
+    ],
+    inputs: [
+      { id: npkId, farm_id: farmId, name: 'NPK 15-15-15', kind: 'fertiliser', unit: 'bags', low_stock_level: 2, created_at: now, updated_at: now },
+      { id: feedId, farm_id: farmId, name: 'Layer mash', kind: 'feed', unit: 'bags', low_stock_level: 3, created_at: now, updated_at: now },
+      { id: dieselId, farm_id: farmId, name: 'Diesel', kind: 'fuel', unit: 'litres', low_stock_level: 20, created_at: now, updated_at: now },
+    ],
+    input_movements: [
+      { id: '77777777-7777-4777-8777-777777777771', farm_id: farmId, input_id: npkId, quantity: 5, happened_on: day(-60), note: 'Bought 5 bags', created_at: now, updated_at: now },
+      { id: '77777777-7777-4777-8777-777777777772', farm_id: farmId, input_id: npkId, quantity: -1, happened_on: day(-30), note: 'Riverbank Plot top-dress', created_at: now, updated_at: now },
+      { id: '77777777-7777-4777-8777-777777777773', farm_id: farmId, input_id: feedId, quantity: 6, happened_on: day(-14), note: '', created_at: now, updated_at: now },
+      { id: '77777777-7777-4777-8777-777777777774', farm_id: farmId, input_id: feedId, quantity: -4, happened_on: day(-2), note: '', created_at: now, updated_at: now },
+      { id: '77777777-7777-4777-8777-777777777775', farm_id: farmId, input_id: dieselId, quantity: 50, happened_on: day(-10), note: '', created_at: now, updated_at: now },
+      { id: '77777777-7777-4777-8777-777777777776', farm_id: farmId, input_id: dieselId, quantity: -18, happened_on: day(-3), note: 'Water pump', created_at: now, updated_at: now },
     ],
   };
 }
@@ -288,7 +375,11 @@ function createSeedState(): DemoDbState {
 function loadState(): DemoDbState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return JSON.parse(raw) as DemoDbState;
+    if (raw) {
+      const parsed = JSON.parse(raw) as DemoDbState;
+      for (const t of FARM_TABLES) parsed[t] ??= [] as never;
+      return parsed;
+    }
   } catch {
     // ignore
   }
@@ -307,6 +398,8 @@ function saveState(state: DemoDbState): void {
 
 export function resetDemoData(): void {
   const seed = createSeedState();
+  // "Reset demo" is pressed from inside the app, so stay signed in as the manager.
+  seed.currentUserId = seed.users.find((u) => u.profile.role === 'owner')?.profile.id ?? null;
   saveState(seed);
 }
 
@@ -433,6 +526,66 @@ class DemoQueryBuilder {
       return { data: rows, error: null };
     };
 
+    // Farm-scoped tables (workers, livestock, inputs): the farm's manager owns every row.
+    if (isFarmTable(this.table)) {
+      if (me.role !== 'owner' || !me.farm_id) {
+        return { data: null, error: { message: 'Forbidden: farm manager required', code: '42501' } };
+      }
+      const rows = state[this.table] as unknown as Record<string, unknown>[];
+      const farmRows = rows.filter((r) => r.farm_id === me.farm_id);
+
+      if (this.op === 'select') return wrapResult(applyFilters(farmRows));
+
+      if (this.op === 'insert' || this.op === 'upsert') {
+        const input = Array.isArray(this.payload) ? this.payload : [this.payload];
+        const saved: Record<string, unknown>[] = [];
+        for (const raw of input as Record<string, unknown>[]) {
+          if (raw.farm_id !== me.farm_id) {
+            return { data: null, error: { message: 'Forbidden', code: '42501' } };
+          }
+          const id = String(raw.id || crypto.randomUUID());
+          const existing = rows.find((r) => r.id === id);
+          if (existing) {
+            if (this.op === 'upsert' && !this.upsertOpts?.ignoreDuplicates) {
+              Object.assign(existing, raw, { updated_at: now });
+            }
+            saved.push(existing);
+            continue;
+          }
+          const created = { ...raw, id, created_at: now, updated_at: now };
+          rows.push(created);
+          saved.push(created);
+        }
+        saveState(state);
+        return wrapResult(saved);
+      }
+
+      if (this.op === 'update') {
+        const matched = applyFilters(farmRows);
+        for (const r of matched) Object.assign(r, this.payload as Record<string, unknown>, { updated_at: now });
+        saveState(state);
+        return wrapResult(matched);
+      }
+
+      if (this.op === 'delete') {
+        const matched = applyFilters(farmRows);
+        const ids = new Set(matched.map((m) => m.id));
+        (state as unknown as Record<string, unknown[]>)[this.table] = rows.filter((r) => !ids.has(r.id));
+        // Keep child rows consistent with the database's cascade rules.
+        if (this.table === 'inputs') {
+          state.input_movements = state.input_movements.filter((m) => !ids.has(m.input_id));
+        }
+        if (this.table === 'farm_workers') {
+          for (const t of state.tasks) if (t.worker_id && ids.has(t.worker_id)) t.worker_id = null;
+        }
+        if (this.table === 'animals') {
+          for (const l of state.animal_logs) if (l.animal_id && ids.has(l.animal_id)) l.animal_id = null;
+        }
+        saveState(state);
+        return wrapResult(matched);
+      }
+    }
+
     // SELECT
     if (this.op === 'select') {
       if (this.table === 'profiles') {
@@ -510,8 +663,10 @@ class DemoQueryBuilder {
         if (!isDateOnOrAfter(expected, plantedOn)) {
           return { data: null, error: { message: 'Expected harvest date cannot be before planting date' } };
         }
+        const existingCycle = row.id ? state.crop_cycles.find((c) => c.id === row.id) : undefined;
+        if (existingCycle) return wrapResult([existingCycle]);
         const created: CropCycle = {
-          id: crypto.randomUUID(),
+          id: row.id ? String(row.id) : crypto.randomUUID(),
           field_id: String(row.field_id),
           crop_name: String(row.crop_name),
           planted_on: plantedOn,
@@ -531,12 +686,15 @@ class DemoQueryBuilder {
         if (me.role !== 'owner' || row.farm_id !== me.farm_id) {
           return { data: null, error: { message: 'Forbidden', code: '42501' } };
         }
+        const existingTask = row.id ? state.tasks.find((t) => t.id === row.id) : undefined;
+        if (existingTask) return wrapResult([existingTask]);
         const created: Task = {
-          id: crypto.randomUUID(),
+          id: row.id ? String(row.id) : crypto.randomUUID(),
           farm_id: me.farm_id!,
           field_id: String(row.field_id),
           crop_cycle_id: row.crop_cycle_id ? String(row.crop_cycle_id) : null,
-          assigned_to: String(row.assigned_to),
+          assigned_to: row.assigned_to ? String(row.assigned_to) : null,
+          worker_id: row.worker_id ? String(row.worker_id) : null,
           title: String(row.title),
           description: String(row.description || ''),
           due_on: String(row.due_on),
@@ -602,6 +760,15 @@ class DemoQueryBuilder {
     // UPDATE
     if (this.op === 'update') {
       const patch = this.payload as Record<string, unknown>;
+      if (this.table === 'farms') {
+        if (me.role !== 'owner') return { data: null, error: { message: 'Forbidden', code: '42501' } };
+        const matched = applyFilters(
+          state.farms.filter((f) => f.id === me.farm_id) as unknown as Record<string, unknown>[]
+        ) as unknown as Farm[];
+        for (const f of matched) Object.assign(f, patch, { updated_at: now });
+        saveState(state);
+        return wrapResult(matched);
+      }
       if (this.table === 'fields') {
         if (me.role !== 'owner') return { data: null, error: { message: 'Forbidden', code: '42501' } };
         const matched = applyFilters(state.fields as unknown as Record<string, unknown>[]) as unknown as Field[];
@@ -648,6 +815,17 @@ class DemoQueryBuilder {
 
     // DELETE
     if (this.op === 'delete') {
+      if (this.table === 'tasks') {
+        if (me.role !== 'owner') return { data: null, error: { message: 'Forbidden', code: '42501' } };
+        const matched = applyFilters(
+          state.tasks.filter((t) => t.farm_id === me.farm_id) as unknown as Record<string, unknown>[]
+        ) as unknown as Task[];
+        const ids = new Set(matched.map((m) => m.id));
+        state.tasks = state.tasks.filter((t) => !ids.has(t.id));
+        for (const l of state.activity_logs) if (l.task_id && ids.has(l.task_id)) l.task_id = null;
+        saveState(state);
+        return wrapResult(matched);
+      }
       if (this.table === 'fields') {
         if (me.role !== 'owner') return { data: null, error: { message: 'Forbidden', code: '42501' } };
         const matched = applyFilters(state.fields as unknown as Record<string, unknown>[]) as unknown as Field[];
@@ -808,6 +986,8 @@ export const demoSupabaseClient = {
         owner_id: me.id,
         name: String(args.p_name || '').trim(),
         location: String(args.p_location || '').trim(),
+        main_crops: '',
+        main_animals: '',
         created_at: now,
         updated_at: now,
       };
@@ -948,13 +1128,22 @@ export async function demoInvokeManageUsers<T>(
   if (action === 'list_users') {
     if (me.role !== 'admin') return { data: null, error: { code: 'FORBIDDEN', message: 'Admin role required' } };
     const q = String(body.query || '').trim().toLowerCase();
+    const digits = q.replace(/\D/g, '');
+    const localDigits = digits.length >= 4 ? (digits.startsWith('0') ? digits.slice(1) : digits) : '';
     const farmMap = new Map(state.farms.map((f) => [f.id, f.name]));
     const users = state.users
       .map((u) => ({
         ...u.profile,
         farms: u.profile.farm_id ? { name: farmMap.get(u.profile.farm_id) || 'Farm' } : null,
       }))
-      .filter((u) => !q || u.name.toLowerCase().includes(q) || u.phone.toLowerCase().includes(q) || u.role.toLowerCase().includes(q));
+      .filter(
+        (u) =>
+          !q ||
+          u.name.toLowerCase().includes(q) ||
+          u.phone.toLowerCase().includes(q) ||
+          u.role.toLowerCase().includes(q) ||
+          (localDigits !== '' && u.phone.includes(localDigits))
+      );
     return { data: { users } as T, error: null };
   }
 

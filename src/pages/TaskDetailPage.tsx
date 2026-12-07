@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { formatLagosDate, formatLagosDateTime } from '../lib/format';
 import {
   applyOutboxToLogs,
+  applyOutboxToRows,
   applyOutboxToTasks,
   getOutbox,
   readCache,
@@ -15,8 +16,9 @@ import {
   saveActivityLogWithOfflineSupport,
   updateTaskStatusWithOfflineSupport,
 } from '../lib/syncEngine';
-import type { ActivityLog, ActivityType, Field, Task, TaskStatus } from '../types/database';
+import type { ActivityLog, ActivityType, Field, Task, TaskStatus, FarmWorker } from '../types/database';
 import { EmptyState, ErrorState, LoadingState } from '../components/StateViews';
+import { ProblemReportForm } from '../components/ProblemReportForm';
 
 export function TaskDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -24,10 +26,12 @@ export function TaskDetailPage() {
 
   const [task, setTask] = useState<Task | null>(null);
   const [fieldName, setFieldName] = useState<string>('Field');
+  const [workers, setWorkers] = useState<FarmWorker[]>([]);
   const [logs, setLogs] = useState<ActivityLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [reportingProblem, setReportingProblem] = useState(false);
 
   const [logType, setLogType] = useState<ActivityType>('note');
   const [note, setNote] = useState('');
@@ -40,6 +44,7 @@ export function TaskDetailPage() {
     setLoading(true);
     setError(null);
     const outbox = await getOutbox(user.id);
+    setWorkers(applyOutboxToRows((await readCache<FarmWorker[]>(user.id, 'rows_farm_workers')) || [], outbox, 'farm_workers'));
 
     if (!navigator.onLine) {
       const [cTasks, cFields, cLogs] = await Promise.all([
@@ -47,7 +52,7 @@ export function TaskDetailPage() {
         readCache<Field[]>(user.id, 'fields'),
         readCache<ActivityLog[]>(user.id, 'activity_logs'),
       ]);
-      const overlaid = applyOutboxToTasks(cTasks || [], outbox);
+      const overlaid = applyOutboxToTasks(applyOutboxToRows(cTasks || [], outbox, 'tasks'), outbox);
       const found = overlaid.find((t) => t.id === id) || null;
       setTask(found);
       if (found) {
@@ -74,9 +79,12 @@ export function TaskDetailPage() {
       if (taskRes.error) throw taskRes.error;
       if (logsRes.error) throw logsRes.error;
 
-      const rawTask = taskRes.data as Task | null;
+      // A task created offline is not on the server yet; take it from the outbox.
+      const rawTask =
+        (taskRes.data as Task | null) ??
+        (applyOutboxToRows([] as Task[], outbox, 'tasks').find((t) => t.id === id) || null);
       if (rawTask) {
-        const overlaid = applyOutboxToTasks([rawTask], outbox)[0];
+        const overlaid = applyOutboxToTasks(applyOutboxToRows([rawTask], outbox, 'tasks'), outbox)[0];
         setTask(overlaid);
         const { data: fld } = await supabase
           .from('fields')
@@ -101,7 +109,7 @@ export function TaskDetailPage() {
           readCache<Field[]>(user.id, 'fields'),
           readCache<ActivityLog[]>(user.id, 'activity_logs'),
         ]);
-        const found = applyOutboxToTasks(cTasks || [], outbox).find((t) => t.id === id) || null;
+        const found = applyOutboxToTasks(applyOutboxToRows(cTasks || [], outbox, 'tasks'), outbox).find((t) => t.id === id) || null;
         setTask(found);
         if (found) {
           const f = (cFields || []).find((fld) => fld.id === found.field_id);
@@ -245,6 +253,9 @@ export function TaskDetailPage() {
         </div>
         <p className="text-muted" style={{ margin: 0 }}>
           <Link to={`/fields/${task.field_id}`}>{fieldName}</Link> · Due {formatLagosDate(task.due_on)}
+          {task.worker_id && workers.find((w) => w.id === task.worker_id)
+            ? ` · ${workers.find((w) => w.id === task.worker_id)!.name}`
+            : ''}
         </p>
         {task.description && <p style={{ margin: 0 }}>{task.description}</p>}
 
@@ -261,8 +272,13 @@ export function TaskDetailPage() {
           <button
             type="button"
             className="btn btn-warning"
-            disabled={updatingStatus || task.status === 'problem'}
-            onClick={() => void handleStatusChange('problem')}
+            disabled={updatingStatus || reportingProblem}
+            onClick={() => {
+              setFeedback(null);
+              setFormErr(null);
+              setReportingProblem(true);
+            }}
+            aria-expanded={reportingProblem}
           >
             <AlertCircle size={18} aria-hidden="true" />
             <span>Report problem</span>
@@ -279,6 +295,37 @@ export function TaskDetailPage() {
             </button>
           )}
         </div>
+
+        {reportingProblem && user && (
+          <ProblemReportForm
+            userId={user.id}
+            task={task}
+            onCancel={() => setReportingProblem(false)}
+            onReported={({ queued, logId, note: problemNote, happenedAt }) => {
+              setReportingProblem(false);
+              setTask({ ...task, status: 'problem', pendingSync: queued });
+              setLogs((prev) => [
+                {
+                  id: logId,
+                  field_id: task.field_id,
+                  crop_cycle_id: task.crop_cycle_id,
+                  task_id: task.id,
+                  user_id: user.id,
+                  type: 'problem',
+                  note: problemNote,
+                  happened_at: happenedAt,
+                  created_at: happenedAt,
+                  updated_at: happenedAt,
+                  pendingSync: queued,
+                  author_name: profile?.name,
+                },
+                ...prev,
+              ]);
+              setFeedback(queued ? 'Problem saved on phone — waiting to sync.' : 'Problem saved on this task.');
+              void refreshPendingCount();
+            }}
+          />
+        )}
       </div>
 
       {formErr && (

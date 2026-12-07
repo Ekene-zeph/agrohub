@@ -1,7 +1,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { normalizePhone, phoneToSyntheticEmail } from '../lib/format';
-import { countOutbox, readCache, writeCache } from '../lib/offlineDb';
+import {
+  countOutbox,
+  getFailedOutbox,
+  discardFailedOutbox,
+  readCache,
+  resetFailedOutbox,
+  writeCache,
+} from '../lib/offlineDb';
 import { isNetworkError, supabase } from '../lib/supabase';
 import { flushOutbox } from '../lib/syncEngine';
 import type { Farm, Profile } from '../types/database';
@@ -15,6 +22,10 @@ interface AuthContextValue {
   authError: string | null;
   isOnline: boolean;
   pendingSyncCount: number;
+  /** Offline changes the server rejected; kept until retried or discarded. */
+  failedSyncCount: number;
+  /** Server's reason for the most recent rejected change, if any. */
+  failedSyncReason: string | null;
   syncing: boolean;
   syncVersion: number;
   lastSyncNotice: string | null;
@@ -24,6 +35,8 @@ interface AuthContextValue {
   refreshProfile: () => Promise<void>;
   refreshPendingCount: () => Promise<void>;
   syncNow: () => Promise<void>;
+  retryFailedSync: () => Promise<void>;
+  discardFailedSync: () => Promise<void>;
   clearSyncNotice: () => void;
 }
 
@@ -39,6 +52,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
+  const [failedSyncCount, setFailedSyncCount] = useState<number>(0);
+  const [failedSyncReason, setFailedSyncReason] = useState<string | null>(null);
+
+  const loadFailedSummary = useCallback(async (uid: string) => {
+    const failed = await getFailedOutbox(uid);
+    const latest = failed.reduce<(typeof failed)[number] | null>(
+      (acc, item) => (!acc || (item.failed?.at ?? '') > (acc.failed?.at ?? '') ? item : acc),
+      null
+    );
+    return { count: failed.length, reason: latest?.failed?.message ?? null };
+  }, []);
   const [syncing, setSyncing] = useState<boolean>(false);
   const [syncVersion, setSyncVersion] = useState<number>(0);
   const [lastSyncNotice, setLastSyncNotice] = useState<string | null>(null);
@@ -129,11 +153,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const uid = session?.user?.id;
     if (!uid) {
       setPendingSyncCount(0);
+      setFailedSyncCount(0);
       return;
     }
-    const count = await countOutbox(uid);
+    const [count, failed] = await Promise.all([countOutbox(uid), loadFailedSummary(uid)]);
     setPendingSyncCount(count);
-  }, [session?.user?.id]);
+    setFailedSyncCount(failed.count);
+    setFailedSyncReason(failed.reason);
+  }, [session?.user?.id, loadFailedSummary]);
 
   const syncNow = useCallback(async () => {
     const uid = session?.user?.id;
@@ -143,6 +170,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await flushOutbox(uid);
       setPendingSyncCount(res.remainingCount);
+      setFailedSyncCount(res.failedCount);
+      if (res.failedCount > 0) {
+        setFailedSyncReason((await loadFailedSummary(uid)).reason);
+      }
       if (res.syncedCount > 0) {
         setSyncVersion((v) => v + 1);
         setLastSyncNotice(
@@ -155,6 +186,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       syncingRef.current = false;
       setSyncing(false);
     }
+  }, [session?.user?.id, loadFailedSummary]);
+
+  const retryFailedSync = useCallback(async () => {
+    const uid = session?.user?.id;
+    if (!uid) return;
+    await resetFailedOutbox(uid);
+    setFailedSyncCount(0);
+    setFailedSyncReason(null);
+    setPendingSyncCount(await countOutbox(uid));
+    setSyncVersion((v) => v + 1);
+    await syncNow();
+  }, [session?.user?.id, syncNow]);
+
+  const discardFailedSync = useCallback(async () => {
+    const uid = session?.user?.id;
+    if (!uid) return;
+    await discardFailedOutbox(uid);
+    setFailedSyncCount(0);
+    setFailedSyncReason(null);
+    setLastSyncNotice(null);
+    setSyncVersion((v) => v + 1);
   }, [session?.user?.id]);
 
   // Initial session hydration & auth listener
@@ -167,8 +219,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setSession(nextSession);
       if (nextSession?.user) {
         await loadProfileAndFarm(nextSession.user.id);
-        const count = await countOutbox(nextSession.user.id);
-        if (mounted) setPendingSyncCount(count);
+        const [count, failed] = await Promise.all([
+          countOutbox(nextSession.user.id),
+          loadFailedSummary(nextSession.user.id),
+        ]);
+        if (mounted) {
+          setPendingSyncCount(count);
+          setFailedSyncCount(failed.count);
+          setFailedSyncReason(failed.reason);
+        }
       }
       if (mounted) setLoading(false);
     });
@@ -178,13 +237,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setSession(nextSession);
       if (nextSession?.user) {
         void loadProfileAndFarm(nextSession.user.id);
-        void countOutbox(nextSession.user.id).then((c) => {
-          if (mounted) setPendingSyncCount(c);
+        void Promise.all([
+          countOutbox(nextSession.user.id),
+          loadFailedSummary(nextSession.user.id),
+        ]).then(([c, f]) => {
+          if (mounted) {
+            setPendingSyncCount(c);
+            setFailedSyncCount(f.count);
+            setFailedSyncReason(f.reason);
+          }
         });
       } else {
         setProfile(null);
         setFarm(null);
         setPendingSyncCount(0);
+        setFailedSyncCount(0);
       }
     });
 
@@ -192,7 +259,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       mounted = false;
       sub.subscription.unsubscribe();
     };
-  }, [loadProfileAndFarm]);
+  }, [loadProfileAndFarm, loadFailedSummary]);
 
   // Network online/offline listeners + auto-sync on startup & reconnect
   useEffect(() => {
@@ -276,6 +343,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setProfile(null);
     setFarm(null);
     setPendingSyncCount(0);
+    setFailedSyncCount(0);
     setAuthError(null);
   }, []);
 
@@ -296,6 +364,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         authError,
         isOnline,
         pendingSyncCount,
+        failedSyncCount,
+        failedSyncReason,
         syncing,
         syncVersion,
         lastSyncNotice,
@@ -305,6 +375,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         refreshProfile,
         refreshPendingCount,
         syncNow,
+        retryFailedSync,
+        discardFailedSync,
         clearSyncNotice: () => setLastSyncNotice(null),
       }}
     >

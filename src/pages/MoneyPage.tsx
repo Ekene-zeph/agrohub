@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
   formatLagosDate,
@@ -13,8 +13,35 @@ import { isNetworkError, supabase } from '../lib/supabase';
 import type { CropCycle, Field, Transaction, TransactionType } from '../types/database';
 import { EmptyState, ErrorState, ForbiddenState, LoadingState } from '../components/StateViews';
 
-const EXPENSE_CATEGORIES = ['Seeds', 'Fertilizer', 'Labour', 'Pesticide', 'Irrigation', 'Transport', 'Other'];
-const INCOME_CATEGORIES = ['Harvest Sale', 'Produce Sale', 'Other'];
+const EXPENSE_CATEGORIES = [
+  'Seeds',
+  'Fertiliser',
+  'Feed',
+  'Fuel',
+  'Vet & medicine',
+  'Pesticide',
+  'Labour',
+  'Salaries',
+  'Taxes',
+  'Loan payment',
+  'Transport',
+  'Other',
+];
+const INCOME_CATEGORIES = ['Crop sale', 'Milk sale', 'Egg sale', 'Livestock sale', 'Other'];
+
+/** "2026-12" -> "December 2026" */
+function monthLabel(month: string): string {
+  const [y, m] = month.split('-').map(Number);
+  return new Intl.DateTimeFormat('en-NG', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(
+    new Date(Date.UTC(y, m - 1, 1))
+  );
+}
+
+function shiftMonth(month: string, delta: number): string {
+  const [y, m] = month.split('-').map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+  return d.toISOString().slice(0, 7);
+}
 
 export function MoneyPage() {
   const { user, profile, isOnline } = useAuth();
@@ -35,6 +62,8 @@ export function MoneyPage() {
   const [note, setNote] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const thisMonth = todayLagosDate().slice(0, 7);
+  const [month, setMonth] = useState(thisMonth);
 
   const loadData = useCallback(async () => {
     if (!user || !profile?.farm_id || profile.role !== 'owner') {
@@ -207,8 +236,13 @@ export function MoneyPage() {
     resetForm();
   };
 
-  const handleDelete = async (txId: string) => {
+  const handleDelete = async (tx: Transaction) => {
     if (!isOnline || !user) return;
+    const ok = window.confirm(
+      `Delete ${tx.category} of ${formatNairaFromKobo(tx.amount_kobo)} on ${formatLagosDate(tx.happened_on)}? This cannot be undone.`
+    );
+    if (!ok) return;
+    const txId = tx.id;
     const { error: delErr } = await supabase.from('transactions').delete().eq('id', txId);
     if (delErr) {
       setError(delErr.message);
@@ -225,10 +259,11 @@ export function MoneyPage() {
   const fieldMap = new Map(fields.map((f) => [f.id, f.name]));
   const fieldCycles = fieldId ? cycles.filter((c) => c.field_id === fieldId) : [];
 
-  const totalIncome = transactions
+  const monthTx = transactions.filter((t) => t.happened_on.startsWith(month));
+  const totalIncome = monthTx
     .filter((t) => t.type === 'income')
     .reduce((sum, t) => sum + Number(t.amount_kobo), 0);
-  const totalExpense = transactions
+  const totalExpense = monthTx
     .filter((t) => t.type === 'expense')
     .reduce((sum, t) => sum + Number(t.amount_kobo), 0);
   const netProfit = totalIncome - totalExpense;
@@ -252,6 +287,32 @@ export function MoneyPage() {
         </button>
       </div>
 
+      <div className="month-nav" role="group" aria-label="Choose month">
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          onClick={() => setMonth((m) => shiftMonth(m, -1))}
+          aria-label="Previous month"
+        >
+          <ChevronLeft size={18} aria-hidden="true" />
+        </button>
+        <h2 className="month-label">{monthLabel(month)}</h2>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          onClick={() => setMonth((m) => shiftMonth(m, 1))}
+          disabled={month >= thisMonth}
+          aria-label="Next month"
+        >
+          <ChevronRight size={18} aria-hidden="true" />
+        </button>
+        {month !== thisMonth && (
+          <button type="button" className="view-link" onClick={() => setMonth(thisMonth)}>
+            This month
+          </button>
+        )}
+      </div>
+
       <div className="grid-stats">
         <div className="stat-card">
           <div className="stat-label">Income</div>
@@ -262,7 +323,7 @@ export function MoneyPage() {
           <div className="stat-value tabular text-negative">{formatNairaFromKobo(totalExpense)}</div>
         </div>
         <div className="stat-card">
-          <div className="stat-label">Profit</div>
+          <div className="stat-label">Profit this month</div>
           <div className={`stat-value tabular ${netProfit >= 0 ? 'text-positive' : 'text-negative'}`}>
             {formatNairaFromKobo(netProfit)}
           </div>
@@ -399,10 +460,10 @@ export function MoneyPage() {
         </div>
       )}
 
-      {transactions.length === 0 ? (
+      {monthTx.length === 0 ? (
         <EmptyState
-          title="No transactions recorded"
-          description="Record farm expenses and harvest sales to see profit per field."
+          title={transactions.length === 0 ? 'No money recorded yet' : `Nothing recorded in ${monthLabel(month)}`}
+          description="Record sales, costs, salaries, taxes, and loan payments to see your monthly profit."
           action={
             !showForm ? (
               <button type="button" className="btn btn-primary" onClick={() => setShowForm(true)}>
@@ -413,7 +474,7 @@ export function MoneyPage() {
         />
       ) : (
         <div className="stack-sm">
-          {transactions.map((tx) => (
+          {monthTx.map((tx) => (
             <article key={tx.id} className="card stack-sm">
               <div className="row-between">
                 <div>
@@ -444,9 +505,9 @@ export function MoneyPage() {
                 </button>
                 <button
                   type="button"
-                  className="btn btn-danger btn-sm"
+                  className="btn btn-secondary btn-sm"
                   disabled={!isOnline}
-                  onClick={() => void handleDelete(tx.id)}
+                  onClick={() => void handleDelete(tx)}
                 >
                   <Trash2 size={15} aria-hidden="true" />
                   <span>Delete</span>

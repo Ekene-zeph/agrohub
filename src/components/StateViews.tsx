@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, CloudOff, Inbox, Loader2, ShieldAlert } from 'lucide-react';
+import { CloudOff, Loader2 } from 'lucide-react';
 
 export function LoadingState({ message = 'Loading...' }: { message?: string }) {
   return (
@@ -22,7 +22,6 @@ export function EmptyState({
 }) {
   return (
     <div className="state-box">
-      <Inbox size={30} aria-hidden="true" color="#49594b" />
       <h3 style={{ margin: 0 }}>{title}</h3>
       <p className="text-muted" style={{ margin: 0, maxWidth: '34ch' }}>
         {description}
@@ -40,8 +39,7 @@ export function ErrorState({
   onRetry?: () => void;
 }) {
   return (
-    <div className="state-box" role="alert" style={{ borderColor: '#ef4444' }}>
-      <AlertTriangle size={30} aria-hidden="true" color="#b91c1c" />
+    <div className="state-box" role="alert" style={{ borderColor: '#f5b4b0' }}>
       <h3 style={{ margin: 0 }}>Could not load data</h3>
       <p className="text-muted" style={{ margin: 0 }}>
         {message}
@@ -79,7 +77,6 @@ export function ForbiddenState({
 }) {
   return (
     <div className="state-box" role="alert">
-      <ShieldAlert size={32} aria-hidden="true" color="#b91c1c" />
       <h2 style={{ margin: 0 }}>{title}</h2>
       <p className="text-muted" style={{ margin: 0 }}>
         {description}
@@ -92,7 +89,7 @@ export function ConfigWarning() {
   return (
     <div className="auth-page">
       <div className="card stack">
-        <h1>FarmWise setup needed</h1>
+        <h1>Agrohub setup needed</h1>
         <p>
           Add your Supabase project credentials to a <code>.env</code> file in the project root:
         </p>

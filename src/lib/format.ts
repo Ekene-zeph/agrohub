@@ -23,7 +23,7 @@ export function normalizePhone(raw: string): string {
 export function phoneToSyntheticEmail(rawPhone: string): string {
   const normalized = normalizePhone(rawPhone);
   const digits = normalized.replace(/\D/g, '');
-  return `phone_${digits}@farmwise.local`;
+  return `phone_${digits}@agrohub.local`;
 }
 
 export function isValidPhone(rawPhone: string): boolean {
@@ -127,4 +127,22 @@ export function formatKg(kg: number | null | undefined): string {
 export function formatHectares(ha: number | null | undefined): string {
   if (ha === null || ha === undefined || !Number.isFinite(Number(ha))) return '—';
   return `${new Intl.NumberFormat('en-NG', { maximumFractionDigits: 2 }).format(Number(ha))} ha`;
+}
+
+/** Add (or subtract) whole days to a YYYY-MM-DD date. Works in UTC so it never shifts a day. */
+export function addDaysToDate(date: string, days: number): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+/** Whole days from `from` to `to` (both YYYY-MM-DD). Negative when `to` is earlier. */
+export function daysBetween(from: string, to: string): number {
+  const a = Date.parse(`${from}T00:00:00Z`);
+  const b = Date.parse(`${to}T00:00:00Z`);
+  return Math.round((b - a) / 86_400_000);
+}
+
+export function formatQuantity(value: number): string {
+  return new Intl.NumberFormat('en-NG', { maximumFractionDigits: 2 }).format(value);
 }

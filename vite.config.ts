@@ -9,11 +9,11 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['icon-192.svg', 'icon-512.svg'],
       manifest: {
-        name: 'FarmWise',
-        short_name: 'FarmWise',
-        description: 'Smart Farm Management System for planning seasons, assigning tasks, logging work offline, and tracking profit per field.',
-        theme_color: '#1b4332',
-        background_color: '#f7f8f4',
+        name: 'Agrohub',
+        short_name: 'Agrohub',
+        description: 'Offline farm records: crop calendar, crop care, livestock, inputs, money, and worker tasks.',
+        theme_color: '#1f4d36',
+        background_color: '#f3f5ec',
         display: 'standalone',
         start_url: '/',
         icons: [
@@ -32,7 +32,7 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,svg,png,ico,woff2}'],
+        globPatterns: ['**/*.{js,css,html,svg,png,webp,ico,woff2}'],
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//],
       },

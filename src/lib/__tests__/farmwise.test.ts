@@ -19,7 +19,7 @@ describe('format & validation rules', () => {
   it('normalizes Nigerian local and international phone numbers consistently', () => {
     expect(normalizePhone('0801 234 5678')).toBe('+2348012345678');
     expect(normalizePhone('+2348012345678')).toBe('+2348012345678');
-    expect(phoneToSyntheticEmail('08012345678')).toBe('phone_2348012345678@farmwise.local');
+    expect(phoneToSyntheticEmail('08012345678')).toBe('phone_2348012345678@agrohub.local');
   });
 
   it('converts Naira to whole kobo and enforces strictly positive amounts', () => {
@@ -54,6 +54,7 @@ describe('offline outbox overlays', () => {
         field_id: 'fld1',
         crop_cycle_id: null,
         assigned_to: 'u1',
+        worker_id: null,
         title: 'Weed north plot',
         description: '',
         due_on: '2026-06-01',

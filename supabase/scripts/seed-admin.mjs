@@ -7,7 +7,7 @@ import { createClient } from '@supabase/supabase-js';
 const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
 const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const rawPhone = process.env.ADMIN_PHONE || '+2348000000001';
-const password = process.env.ADMIN_PASSWORD || 'FarmWiseAdmin123!';
+const password = process.env.ADMIN_PASSWORD || 'AgrohubAdmin123!';
 const name = process.env.ADMIN_NAME || 'System Admin';
 
 if (!url || !serviceKey) {
@@ -17,7 +17,7 @@ if (!url || !serviceKey) {
 
 const digits = rawPhone.replace(/\D/g, '');
 const phone = rawPhone.startsWith('+') ? rawPhone : `+${digits}`;
-const email = `phone_${digits}@farmwise.local`;
+const email = `phone_${digits}@agrohub.local`;
 
 const supabase = createClient(url, serviceKey, { auth: { persistSession: false } });
 

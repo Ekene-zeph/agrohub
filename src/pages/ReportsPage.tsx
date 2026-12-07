@@ -161,7 +161,7 @@ export function ReportsPage() {
         />
       ) : (
         <div className="table-scroll">
-          <table className="data-table">
+          <table className="data-table report-table">
             <thead>
               <tr>
                 <th>Field</th>
@@ -174,7 +174,7 @@ export function ReportsPage() {
             <tbody>
               {rows.map((row) => (
                 <tr key={row.field_id || 'general'}>
-                  <td>
+                  <td className="report-field">
                     <strong>{row.field_name}</strong>
                     {row.size_hectares !== null && (
                       <div className="text-muted" style={{ fontSize: '0.8125rem' }}>
@@ -182,10 +182,13 @@ export function ReportsPage() {
                       </div>
                     )}
                   </td>
-                  <td className="tabular">{formatKg(row.yield_kg)}</td>
-                  <td className="tabular text-positive">{formatNairaFromKobo(row.income_kobo)}</td>
-                  <td className="tabular text-negative">{formatNairaFromKobo(row.expense_kobo)}</td>
-                  <td className={`tabular ${row.profit_kobo >= 0 ? 'text-positive' : 'text-negative'}`}>
+                  <td className="tabular" data-label="Yield">{formatKg(row.yield_kg)}</td>
+                  <td className="tabular text-positive" data-label="Income">{formatNairaFromKobo(row.income_kobo)}</td>
+                  <td className="tabular text-negative" data-label="Expenses">{formatNairaFromKobo(row.expense_kobo)}</td>
+                  <td
+                    className={`tabular report-profit ${row.profit_kobo >= 0 ? 'text-positive' : 'text-negative'}`}
+                    data-label="Profit"
+                  >
                     <strong>{formatNairaFromKobo(row.profit_kobo)}</strong>
                   </td>
                 </tr>

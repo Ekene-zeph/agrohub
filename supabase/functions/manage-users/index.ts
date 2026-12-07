@@ -36,7 +36,7 @@ function normalizePhone(raw: string): string {
 
 function phoneToSyntheticEmail(phone: string): string {
   const digits = phone.replace(/\D/g, '');
-  return `phone_${digits}@farmwise.local`;
+  return `phone_${digits}@agrohub.local`;
 }
 
 Deno.serve(async (req) => {
@@ -210,27 +210,41 @@ Deno.serve(async (req) => {
       return errorJson(403, 'FORBIDDEN', 'Admin role required');
     }
 
-    const query = String(payload.query || '').trim().toLowerCase();
-    const { data: rows, error: listErr } = await adminClient
+    // Strip characters that are special in LIKE patterns or PostgREST filter syntax.
+    const query = String(payload.query || '')
+      .replace(/[%_,()*\\"]/g, ' ')
+      .trim()
+      .slice(0, 100);
+
+    let listQuery = adminClient
       .from('profiles')
       .select('id, farm_id, name, phone, role, active, must_change_password, created_at, updated_at, farms:farm_id(name)')
-      .order('created_at', { ascending: false })
-      .limit(200);
+      .order('created_at', { ascending: false });
+
+    // Filter in the database BEFORE limiting, so search covers every account,
+    // not just the 200 newest.
+    if (query) {
+      const conditions = [
+        `name.ilike."%${query}%"`,
+        `phone.ilike."%${query}%"`,
+        `role.ilike."%${query}%"`,
+      ];
+      // Let admins search "0801..." against numbers stored as "+234801...".
+      const digits = query.replace(/\D/g, '');
+      if (digits.length >= 4) {
+        const withoutTrunkZero = digits.startsWith('0') ? digits.slice(1) : digits;
+        conditions.push(`phone.ilike."%${withoutTrunkZero}%"`);
+      }
+      listQuery = listQuery.or(conditions.join(','));
+    }
+
+    const { data: rows, error: listErr } = await listQuery.limit(200);
 
     if (listErr) {
       return errorJson(400, 'LIST_FAILED', listErr.message);
     }
 
-    const filtered = (rows || []).filter((r) => {
-      if (!query) return true;
-      return (
-        r.name.toLowerCase().includes(query) ||
-        r.phone.toLowerCase().includes(query) ||
-        r.role.toLowerCase().includes(query)
-      );
-    });
-
-    return json(200, { users: filtered });
+    return json(200, { users: rows || [] });
   }
 
   // -------------------------------------------------------------------------

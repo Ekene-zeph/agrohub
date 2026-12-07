@@ -1,11 +1,22 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { ActivityLog, ActivityType, Task, TaskStatus } from '../types/database';
 
+/**
+ * Set when the server permanently rejected a queued change (e.g. permission
+ * or validation error). Failed items are kept — never silently dropped — so
+ * the user can retry or explicitly discard them.
+ */
+export interface OutboxFailure {
+  message: string;
+  at: string;
+}
+
 export interface OutboxActivityLogItem {
   id: string;
   userId: string;
   kind: 'activity_log';
   queuedAt: string;
+  failed?: OutboxFailure;
   payload: {
     id: string;
     field_id: string;
@@ -23,13 +34,29 @@ export interface OutboxTaskStatusItem {
   userId: string;
   kind: 'task_status';
   queuedAt: string;
+  failed?: OutboxFailure;
   payload: {
     taskId: string;
     status: TaskStatus;
   };
 }
 
-export type OutboxItem = OutboxActivityLogItem | OutboxTaskStatusItem;
+/** Tables whose rows the manager can create offline (client-generated UUIDs). */
+export type OfflineRowTable = 'tasks' | 'crop_cycles' | 'farm_workers' | 'animals' | 'animal_logs' | 'inputs' | 'input_movements';
+
+export interface OutboxRowItem {
+  id: string;
+  userId: string;
+  kind: 'row_upsert';
+  queuedAt: string;
+  failed?: OutboxFailure;
+  payload: {
+    table: OfflineRowTable;
+    row: Record<string, unknown> & { id: string };
+  };
+}
+
+export type OutboxItem = OutboxActivityLogItem | OutboxTaskStatusItem | OutboxRowItem;
 
 interface CacheEntry {
   cacheKey: string;
@@ -38,7 +65,7 @@ interface CacheEntry {
   value: unknown;
 }
 
-interface FarmWiseDB extends DBSchema {
+interface AgrohubDB extends DBSchema {
   cache: {
     key: string;
     value: CacheEntry;
@@ -51,11 +78,11 @@ interface FarmWiseDB extends DBSchema {
   };
 }
 
-let dbPromise: Promise<IDBPDatabase<FarmWiseDB>> | null = null;
+let dbPromise: Promise<IDBPDatabase<AgrohubDB>> | null = null;
 
-function getDb(): Promise<IDBPDatabase<FarmWiseDB>> {
+function getDb(): Promise<IDBPDatabase<AgrohubDB>> {
   if (!dbPromise) {
-    dbPromise = openDB<FarmWiseDB>('farmwise-offline-v1', 1, {
+    dbPromise = openDB<AgrohubDB>('agrohub-offline-v1', 1, {
       upgrade(db) {
         if (!db.objectStoreNames.contains('cache')) {
           const cacheStore = db.createObjectStore('cache', { keyPath: 'cacheKey' });
@@ -116,8 +143,44 @@ export async function removeOutboxItem(id: string): Promise<void> {
   await db.delete('outbox', id);
 }
 
-export async function countOutbox(userId: string): Promise<number> {
+/** Items still waiting to be sent (excludes ones the server rejected). */
+export async function getPendingOutbox(userId: string): Promise<OutboxItem[]> {
   const items = await getOutbox(userId);
+  return items.filter((item) => !item.failed);
+}
+
+/** Items the server rejected; kept until the user retries or discards them. */
+export async function getFailedOutbox(userId: string): Promise<OutboxItem[]> {
+  const items = await getOutbox(userId);
+  return items.filter((item) => Boolean(item.failed));
+}
+
+export async function markOutboxItemFailed(item: OutboxItem, message: string): Promise<void> {
+  const db = await getDb();
+  await db.put('outbox', { ...item, failed: { message, at: new Date().toISOString() } });
+}
+
+/** Move every failed item back into the pending queue so the next sync retries it. */
+export async function resetFailedOutbox(userId: string): Promise<void> {
+  const db = await getDb();
+  const failed = await getFailedOutbox(userId);
+  for (const item of failed) {
+    const { failed: _failed, ...rest } = item;
+    await db.put('outbox', rest as OutboxItem);
+  }
+}
+
+/** Permanently delete the failed items (only on explicit user request). */
+export async function discardFailedOutbox(userId: string): Promise<void> {
+  const db = await getDb();
+  const failed = await getFailedOutbox(userId);
+  for (const item of failed) {
+    await db.delete('outbox', item.id);
+  }
+}
+
+export async function countOutbox(userId: string): Promise<number> {
+  const items = await getPendingOutbox(userId);
   return items.length;
 }
 
@@ -128,6 +191,7 @@ export async function countOutbox(userId: string): Promise<number> {
 export function applyOutboxToTasks(tasks: Task[], outbox: OutboxItem[]): Task[] {
   const latestByTask = new Map<string, TaskStatus>();
   for (const item of outbox) {
+    if (item.failed) continue;
     if (item.kind === 'task_status') {
       latestByTask.set(item.payload.taskId, item.payload.status);
     }
@@ -158,7 +222,7 @@ export function applyOutboxToLogs(
   const pendingLogs: ActivityLog[] = [];
 
   for (const item of outbox) {
-    if (item.kind !== 'activity_log') continue;
+    if (item.kind !== 'activity_log' || item.failed) continue;
     if (existingIds.has(item.payload.id)) continue;
     if (filter?.fieldId && item.payload.field_id !== filter.fieldId) continue;
     if (filter?.taskId && item.payload.task_id !== filter.taskId) continue;
@@ -175,4 +239,26 @@ export function applyOutboxToLogs(
   return [...pendingLogs, ...logs].sort((a, b) =>
     b.happened_at.localeCompare(a.happened_at)
   );
+}
+
+/**
+ * Merge rows queued offline into fetched/cached rows for one table, so new
+ * records show immediately with a "Waiting to sync" flag.
+ */
+export function applyOutboxToRows<T extends { id: string }>(
+  rows: T[],
+  outbox: OutboxItem[],
+  table: OfflineRowTable
+): (T & { pendingSync?: boolean })[] {
+  const byId = new Map<string, T & { pendingSync?: boolean }>(rows.map((r) => [r.id, r]));
+  for (const item of outbox) {
+    if (item.kind !== 'row_upsert' || item.failed || item.payload.table !== table) continue;
+    const prev = byId.get(item.payload.row.id);
+    byId.set(item.payload.row.id, {
+      ...(prev ?? ({ created_at: item.queuedAt, updated_at: item.queuedAt } as unknown as T)),
+      ...(item.payload.row as unknown as T),
+      pendingSync: true,
+    });
+  }
+  return [...byId.values()];
 }

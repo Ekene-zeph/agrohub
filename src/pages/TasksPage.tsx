@@ -1,21 +1,32 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Plus } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { formatLagosDate, todayLagosDate } from '../lib/format';
-import { applyOutboxToTasks, getOutbox, readCache, writeCache } from '../lib/offlineDb';
+import { applyOutboxToRows, applyOutboxToTasks, getOutbox, readCache, writeCache, type OutboxItem } from '../lib/offlineDb';
+import { loadFarmRows } from '../lib/farmData';
+import { saveRowWithOfflineSupport } from '../lib/syncEngine';
 import { isNetworkError, supabase } from '../lib/supabase';
-import type { CropCycle, Field, Profile, Task, TaskStatus } from '../types/database';
+import type { CropCycle, FarmWorker, Field, Task, TaskStatus } from '../types/database';
 import { EmptyState, ErrorState, LoadingState } from '../components/StateViews';
 
 type FilterTab = 'all' | TaskStatus;
 
+/** Cached tasks + tasks created offline + queued status changes. */
+function mergeTasks(tasks: Task[], outbox: OutboxItem[]): Task[] {
+  return applyOutboxToTasks(applyOutboxToRows(tasks, outbox, 'tasks'), outbox).sort((a, b) =>
+    a.due_on.localeCompare(b.due_on)
+  );
+}
+
 export function TasksPage() {
-  const { user, profile, isOnline, syncVersion } = useAuth();
+  const { user, profile, isOnline, syncVersion, refreshPendingCount } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const workerFilter = searchParams.get('worker');
   const [tasks, setTasks] = useState<Task[]>([]);
   const [fields, setFields] = useState<Field[]>([]);
   const [cycles, setCycles] = useState<CropCycle[]>([]);
-  const [members, setMembers] = useState<Profile[]>([]);
+  const [workers, setWorkers] = useState<FarmWorker[]>([]);
   const [filter, setFilter] = useState<FilterTab>('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -25,7 +36,7 @@ export function TasksPage() {
   const [description, setDescription] = useState('');
   const [fieldId, setFieldId] = useState('');
   const [cropCycleId, setCropCycleId] = useState('');
-  const [assignedTo, setAssignedTo] = useState('');
+  const [workerId, setWorkerId] = useState('');
   const [dueOn, setDueOn] = useState(todayLagosDate());
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -39,77 +50,61 @@ export function TasksPage() {
     setError(null);
     const outbox = await getOutbox(user.id);
 
-    if (!navigator.onLine) {
-      const [cTasks, cFields, cCycles, cMembers] = await Promise.all([
+    const fromCache = async () => {
+      const [cTasks, cFields, cCycles] = await Promise.all([
         readCache<Task[]>(user.id, 'tasks'),
         readCache<Field[]>(user.id, 'fields'),
         readCache<CropCycle[]>(user.id, 'crop_cycles'),
-        readCache<Profile[]>(user.id, 'members'),
       ]);
-      setTasks(applyOutboxToTasks(cTasks || [], outbox));
+      setTasks(mergeTasks(cTasks || [], outbox));
       setFields(cFields || []);
       setCycles(cCycles || []);
-      setMembers(cMembers || []);
-      setLoading(false);
-      return;
-    }
+      return cFields || [];
+    };
 
     try {
-      const [tasksRes, fieldsRes, cyclesRes, membersRes] = await Promise.all([
-        supabase.from('tasks').select('*').order('due_on', { ascending: true }),
-        supabase.from('fields').select('*').order('name', { ascending: true }),
-        supabase.from('crop_cycles').select('*').order('planted_on', { ascending: false }),
-        profile.role === 'owner'
-          ? supabase.from('profiles').select('*').eq('active', true).order('name', { ascending: true })
-          : Promise.resolve({ data: [], error: null }),
-      ]);
+      const rawWorkers = (await loadFarmRows<FarmWorker>(user.id, 'farm_workers', { column: 'name' })).filter(
+        (w) => w.active
+      );
+      setWorkers(rawWorkers);
+      if (!workerId && rawWorkers.length > 0) setWorkerId(rawWorkers[0].id);
 
-      if (tasksRes.error) throw tasksRes.error;
-      if (fieldsRes.error) throw fieldsRes.error;
-      if (cyclesRes.error) throw cyclesRes.error;
-      if (membersRes.error) throw membersRes.error;
+      let loadedFields: Field[];
+      if (!navigator.onLine) {
+        loadedFields = await fromCache();
+      } else {
+        const [tasksRes, fieldsRes, cyclesRes] = await Promise.all([
+          supabase.from('tasks').select('*').order('due_on', { ascending: true }),
+          supabase.from('fields').select('*').order('name', { ascending: true }),
+          supabase.from('crop_cycles').select('*').order('planted_on', { ascending: false }),
+        ]);
+        if (tasksRes.error) throw tasksRes.error;
+        if (fieldsRes.error) throw fieldsRes.error;
+        if (cyclesRes.error) throw cyclesRes.error;
 
-      const rawTasks = (tasksRes.data || []) as Task[];
-      const rawFields = (fieldsRes.data || []) as Field[];
-      const rawCycles = (cyclesRes.data || []) as CropCycle[];
-      const rawMembers = (membersRes.data || []) as Profile[];
-
-      await Promise.all([
-        writeCache(user.id, 'tasks', rawTasks),
-        writeCache(user.id, 'fields', rawFields),
-        writeCache(user.id, 'crop_cycles', rawCycles),
-        profile.role === 'owner' ? writeCache(user.id, 'members', rawMembers) : Promise.resolve(),
-      ]);
-
-      setTasks(applyOutboxToTasks(rawTasks, outbox));
-      setFields(rawFields);
-      setCycles(rawCycles);
-      setMembers(rawMembers);
-
-      if (!fieldId && rawFields.length > 0) setFieldId(rawFields[0].id);
-      if (!assignedTo && rawMembers.length > 0) {
-        const firstWorker = rawMembers.find((m) => m.role === 'worker') || rawMembers[0];
-        setAssignedTo(firstWorker.id);
+        const rawTasks = (tasksRes.data || []) as Task[];
+        loadedFields = (fieldsRes.data || []) as Field[];
+        const rawCycles = (cyclesRes.data || []) as CropCycle[];
+        await Promise.all([
+          writeCache(user.id, 'tasks', rawTasks),
+          writeCache(user.id, 'fields', loadedFields),
+          writeCache(user.id, 'crop_cycles', rawCycles),
+        ]);
+        setTasks(mergeTasks(rawTasks, outbox));
+        setFields(loadedFields);
+        setCycles(rawCycles);
       }
+      if (!fieldId && loadedFields.length > 0) setFieldId(loadedFields[0].id);
     } catch (err) {
       if (isNetworkError(err)) {
-        const [cTasks, cFields, cCycles, cMembers] = await Promise.all([
-          readCache<Task[]>(user.id, 'tasks'),
-          readCache<Field[]>(user.id, 'fields'),
-          readCache<CropCycle[]>(user.id, 'crop_cycles'),
-          readCache<Profile[]>(user.id, 'members'),
-        ]);
-        setTasks(applyOutboxToTasks(cTasks || [], outbox));
-        setFields(cFields || []);
-        setCycles(cCycles || []);
-        setMembers(cMembers || []);
+        await fromCache();
       } else {
         setError(err instanceof Error ? err.message : 'Failed to load tasks.');
       }
     } finally {
       setLoading(false);
     }
-  }, [user, profile?.farm_id, profile?.role, fieldId, assignedTo]);
+  }, [user, profile?.farm_id, fieldId, workerId]);
 
   useEffect(() => {
     void loadData();
@@ -120,40 +115,43 @@ export function TasksPage() {
     if (!profile?.farm_id || !user) return;
     setFormError(null);
 
-    if (!isOnline) {
-      setFormError('Connect to the internet to create and assign tasks.');
-      return;
-    }
-    if (!title.trim() || !fieldId || !assignedTo || !dueOn) {
-      setFormError('Title, field, assignee, and due date are required.');
+    if (!title.trim() || !fieldId || !workerId || !dueOn) {
+      setFormError('Title, field, worker, and due date are required.');
       return;
     }
 
     setSaving(true);
-    const { data, error: insErr } = await supabase
-      .from('tasks')
-      .insert({
+    const res = await saveRowWithOfflineSupport({
+      userId: user.id,
+      table: 'tasks',
+      row: {
         farm_id: profile.farm_id,
         field_id: fieldId,
         crop_cycle_id: cropCycleId || null,
-        assigned_to: assignedTo,
+        worker_id: workerId,
         title: title.trim(),
         description: description.trim(),
         due_on: dueOn,
         status: 'todo',
-      })
-      .select('*')
-      .single();
+      },
+    });
     setSaving(false);
 
-    if (insErr) {
-      setFormError(insErr.message);
+    if (res.error) {
+      setFormError(res.error);
       return;
     }
 
-    const updated = [...tasks, data as Task].sort((a, b) => a.due_on.localeCompare(b.due_on));
-    setTasks(updated);
-    await writeCache(user.id, 'tasks', updated);
+    const now = new Date().toISOString();
+    const created = {
+      ...(res.row as unknown as Task),
+      status_updated_at: now,
+      created_at: now,
+      updated_at: now,
+      pendingSync: res.queued,
+    };
+    setTasks((prev) => [...prev, created].sort((a, b) => a.due_on.localeCompare(b.due_on)));
+    await refreshPendingCount();
     setTitle('');
     setDescription('');
     setCropCycleId('');
@@ -163,18 +161,19 @@ export function TasksPage() {
   if (loading) return <LoadingState message="Loading tasks..." />;
   if (error) return <ErrorState message={error} onRetry={() => void loadData()} />;
 
-  const isOwner = profile?.role === 'owner';
   const fieldMap = new Map(fields.map((f) => [f.id, f.name]));
-  const memberMap = new Map(members.map((m) => [m.id, m.name]));
+  const workerMap = new Map(workers.map((w) => [w.id, w.name]));
+  const filteredWorker = workerFilter ? workerMap.get(workerFilter) : undefined;
+  const byWorker = workerFilter ? tasks.filter((t) => t.worker_id === workerFilter) : tasks;
   const fieldCycles = cycles.filter((c) => c.field_id === fieldId);
 
-  const visibleTasks = filter === 'all' ? tasks : tasks.filter((t) => t.status === filter);
+  const visibleTasks = filter === 'all' ? byWorker : byWorker.filter((t) => t.status === filter);
 
   return (
     <div className="stack">
       <div className="row-between">
         <h1 style={{ margin: 0 }}>Tasks</h1>
-        {isOwner && (
+        {(
           <button
             type="button"
             className="btn btn-primary btn-sm"
@@ -187,7 +186,7 @@ export function TasksPage() {
         )}
       </div>
 
-      {isOwner && showForm && (
+      {showForm && (
         <div className="card stack">
           <h2 style={{ margin: 0 }}>Assign a task</h2>
           {fields.length === 0 ? (
@@ -248,19 +247,20 @@ export function TasksPage() {
                 </div>
               )}
               <div className="form-group">
-                <label htmlFor="task-assignee">Assign to</label>
-                <select
-                  id="task-assignee"
-                  value={assignedTo}
-                  onChange={(e) => setAssignedTo(e.target.value)}
-                  required
-                >
-                  {members.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name} ({m.role})
-                    </option>
-                  ))}
-                </select>
+                <label htmlFor="task-assignee">Worker</label>
+                {workers.length === 0 ? (
+                  <div className="alert alert-info">
+                    Add a worker first. <Link to="/workers">Go to workers</Link>
+                  </div>
+                ) : (
+                  <select id="task-assignee" value={workerId} onChange={(e) => setWorkerId(e.target.value)} required>
+                    {workers.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
               <div className="form-group">
                 <label htmlFor="task-due">Due date</label>
@@ -281,7 +281,7 @@ export function TasksPage() {
                   onChange={(e) => setDescription(e.target.value)}
                 />
               </div>
-              <button type="submit" className="btn btn-primary btn-block" disabled={saving || !isOnline}>
+              <button type="submit" className="btn btn-primary btn-block" disabled={saving || workers.length === 0}>
                 {saving ? 'Saving...' : 'Assign task'}
               </button>
             </form>
@@ -289,13 +289,22 @@ export function TasksPage() {
         </div>
       )}
 
+      {workerFilter && (
+        <div className="row-wrap">
+          <span className="text-muted">Showing tasks for {filteredWorker || 'one worker'}.</span>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSearchParams({})}>
+            Show all workers
+          </button>
+        </div>
+      )}
+
       <div className="tab-row" role="group" aria-label="Filter tasks by status">
         {(
           [
-            { key: 'all', label: `All (${tasks.length})` },
-            { key: 'todo', label: `To do (${tasks.filter((t) => t.status === 'todo').length})` },
-            { key: 'done', label: `Done (${tasks.filter((t) => t.status === 'done').length})` },
-            { key: 'problem', label: `Problem (${tasks.filter((t) => t.status === 'problem').length})` },
+            { key: 'all', label: `All (${byWorker.length})` },
+            { key: 'todo', label: `To do (${byWorker.filter((t) => t.status === 'todo').length})` },
+            { key: 'done', label: `Done (${byWorker.filter((t) => t.status === 'done').length})` },
+            { key: 'problem', label: `Problem (${byWorker.filter((t) => t.status === 'problem').length})` },
           ] as { key: FilterTab; label: string }[]
         ).map((tab) => (
           <button
@@ -314,8 +323,8 @@ export function TasksPage() {
         <EmptyState
           title="No tasks here"
           description={
-            isOwner
-              ? 'Assign a task to a worker or yourself to track field work.'
+            tasks.length === 0
+              ? 'Assign a task to a worker with a deadline, then mark it done when it is finished.'
               : 'No tasks match this filter.'
           }
         />
@@ -347,7 +356,7 @@ export function TasksPage() {
               </div>
               <div className="text-muted" style={{ fontSize: '0.875rem' }}>
                 {fieldMap.get(task.field_id) || 'Field'} · Due {formatLagosDate(task.due_on)}
-                {isOwner && memberMap.get(task.assigned_to) ? ` · ${memberMap.get(task.assigned_to)}` : ''}
+                {task.worker_id && workerMap.get(task.worker_id) ? ` · ${workerMap.get(task.worker_id)}` : ''}
               </div>
             </Link>
           ))}
